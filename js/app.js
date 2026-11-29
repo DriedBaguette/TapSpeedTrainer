@@ -22,7 +22,7 @@
   const CALIB = { relaxedMs: 15000, breakMs: 15000, maxMs: 10000 };
   // Bump on every release, together with the ?v= on the CSS/JS links in index.html (a test checks they match),
   // so phones fetch the new files instead of a cached copy.
-  const APP_VERSION = '7';
+  const APP_VERSION = '8';
   const SESSION_VERSION = 2;
   const SKIP_CALIBRATION_DAYS = 7; // a calibration this recent can be reused instead of redone
 
@@ -83,9 +83,24 @@
   // A short rolling log of what the app did (no personal data), copied from Set-up → Copy diagnostics
   // so problems on someone's own device can be traced.
   const LOG = [];
+  const LOG_KEY = 'tapSpeedTrainer.log';
+  try {
+    const prev = JSON.parse(localStorage.getItem(LOG_KEY) || '[]');
+    if (Array.isArray(prev) && prev.length) LOG.push(...prev.slice(-200), { event: 'page-loaded', at: new Date().toISOString() });
+  } catch (e) {
+    /* no saved log */
+  }
   function log(event, data) {
     LOG.push({ t: Math.round(performance.now()), event, ...(data || {}) });
     if (LOG.length > 300) LOG.shift();
+    // Keep it across reloads, so it can still be copied after the page is refreshed.
+    if (event !== 'frame-gap') {
+      try {
+        localStorage.setItem(LOG_KEY, JSON.stringify(LOG));
+      } catch (e) {
+        /* storage full or blocked */
+      }
+    }
   }
 
   /** Any error: record it, show it, and end the set cleanly rather than leaving it frozen. */
@@ -505,7 +520,7 @@
       setStatus(S.calib.stage === 'relaxed' ? 'Nice and easy. Stay loose.' : 'Go! As fast as you can!');
     }
     if (S.phase !== 'running') {
-      if (S.phase === 'idle' || S.phase === 'done') setStatus('Press Start when you’re ready.');
+      if (S.phase === 'idle') setStatus('Press Start when you’re ready.'); // after a set, keep its end message
       return;
     }
     if (S.grid && t < S.grid.t0 - S.grid.period / 2) return; // tapping along to the count-in
@@ -645,6 +660,9 @@
     }
     cancelAnimationFrame(S.raf);
     S.lastTick = 0;
+    S.frames = 0;
+    S.frameMs = 0;
+    S.maxGap = 0;
     S.raf = requestAnimationFrame(tick);
   }
 
@@ -663,6 +681,11 @@
     const gap = S.lastTick ? now - S.lastTick : 0;
     S.lastTick = now;
     if (gap > 200) log('frame-gap', { ms: Math.round(gap), phase: S.phase });
+    if (gap) {
+      S.frames = (S.frames || 0) + 1;
+      S.frameMs = (S.frameMs || 0) + gap;
+      S.maxGap = Math.max(S.maxGap || 0, gap);
+    }
     if (gap > 1000 && S.phase === 'running') return finish('stalled');
     if (S.phase === 'break') {
       const left = S.breakUntil - now;
@@ -840,7 +863,7 @@
     if (!onTempoStep()) return;
     TapHighway.draw($('#highway'), {
       now: now || performance.now(),
-      grid: S.grid && (isActive() || S.phase === 'done') ? S.grid : null,
+      grid: S.grid && isActive() ? S.grid : null, // once a set ends the lanes clear, so nothing looks frozen mid-play
       judge: S.judge,
       lanes: settings.style === 'alternate' ? 2 : 1,
       countIn: S.beats,
@@ -875,9 +898,9 @@
 
   const INTERRUPTED = {
     error: 'Something went wrong mid-set.',
-    stalled: 'The phone paused the app mid-set.',
+    stalled: 'The app was held up for over a second mid-set (the device or browser paused it).',
     hidden: 'The app went into the background mid-set.',
-    audio: 'The phone interrupted the audio mid-set.',
+    audio: 'The audio was interrupted mid-set (a call, another app, or the browser).',
   };
 
   const REASONS = {
@@ -907,7 +930,10 @@
 
   function finish(reason) {
     if (!isActive()) return;
-    log('finish', { reason, phase: S.phase, step: S.step && S.step.kind, taps: S.taps.length });
+    log('finish', {
+      reason, phase: S.phase, step: S.step && S.step.kind, taps: S.taps.length,
+      fps: S.frames ? Math.round((1000 * S.frames) / S.frameMs) : null, worstFrameMs: Math.round(S.maxGap || 0),
+    });
     if (INTERRUPTED[reason]) {
       const msg = `${INTERRUPTED[reason]} This ${S.calib ? 'calibration' : 'set'} doesn’t count. Press Start to redo it.`;
       if (S.calib) return cancelCalibration(msg);
@@ -915,6 +941,7 @@
       S.step = null;
       endUI();
       setStatus(msg);
+      showAlert($('#live-alert'), { level: 'warn', text: msg });
       return syncStepUI();
     }
     if (S.calib) return finishCalibration(reason);
@@ -976,7 +1003,10 @@
 
     const restSec = A.recommendedRestSec(res.durationMs, res.level);
     S.restUntil = Date.now() + restSec * 1000;
-    setStatus(REASONS[reason]);
+    setStatus(
+      `${REASONS[reason]} Grade ${res.game.grade}, ${Math.round(res.game.accuracy * 100)}% accuracy.` +
+        `${res.sessionMsg ? ' ' + res.sessionMsg.text : ''} Full report below.`,
+    );
     syncStepUI();
     showReportSoon(res, record, reason, restSec);
     updateDayBanner();
