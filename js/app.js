@@ -22,7 +22,7 @@
   const CALIB = { relaxedMs: 15000, breakMs: 15000, maxMs: 10000 };
   // Bump on every release, together with the ?v= on the CSS/JS links in index.html (a test checks they match),
   // so phones fetch the new files instead of a cached copy.
-  const APP_VERSION = '6';
+  const APP_VERSION = '7';
   const SESSION_VERSION = 2;
   const SKIP_CALIBRATION_DAYS = 7; // a calibration this recent can be reused instead of redone
 
@@ -78,6 +78,43 @@
   function newId() {
     return `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   }
+
+  // ---------------------------------------------------------- diagnostics
+  // A short rolling log of what the app did (no personal data), copied from Set-up → Copy diagnostics
+  // so problems on someone's own device can be traced.
+  const LOG = [];
+  function log(event, data) {
+    LOG.push({ t: Math.round(performance.now()), event, ...(data || {}) });
+    if (LOG.length > 300) LOG.shift();
+  }
+
+  /** Any error: record it, show it, and end the set cleanly rather than leaving it frozen. */
+  function fail(err, where) {
+    const message = String((err && err.message) || err || 'unknown error');
+    log('error', { where, message, stack: String((err && err.stack) || '').split('\n').slice(0, 5).join(' | ') });
+    showAlert($('#error-banner'), {
+      level: 'stop',
+      text: `Something went wrong: ${message}. Open Set-up, press “Copy diagnostics” and send it over so it can be fixed.`,
+    });
+    if (!S.failing && isActive()) {
+      S.failing = true;
+      try {
+        finish('error');
+      } finally {
+        S.failing = false;
+      }
+    }
+  }
+  window.addEventListener('error', (e) => fail(e.error || e.message, 'page'));
+  window.addEventListener('unhandledrejection', (e) => fail(e.reason, 'promise'));
+
+  // Notice if the page's main thread stops responding for a while (a freeze).
+  let beat = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    if (now - beat > 600) log('page-unresponsive', { ms: Math.round(now - beat), phase: S.phase });
+    beat = now;
+  }, 200);
 
   function calibLimitMs() {
     return S.calib && S.calib.stage === 'max' ? CALIB.maxMs : CALIB.relaxedMs;
@@ -517,7 +554,7 @@
       return;
     }
     el.hidden = false;
-    el.className = `${el.id === 'day-banner' ? 'banner' : 'alert'} lvl-${alert.level}`;
+    el.className = `${el.id.endsWith('banner') ? 'banner' : 'alert'} lvl-${alert.level}`;
     el.innerHTML = `<span class="icon" aria-hidden="true">${ICON[alert.level]}</span><span>${esc(alert.text)}</span>`;
   }
 
@@ -559,6 +596,7 @@
       return;
     }
     S.painConfirmUntil = 0;
+    showAlert($('#error-banner'), null);
 
     let sess = activeSession();
     if (!sess) {
@@ -566,6 +604,7 @@
       save({ guided: sess });
     }
     const st = sess.steps[sess.idx];
+    log('start', { step: st.kind, idx: sess.idx, bpm: stepBpm(sess, sess.idx), lengthSec: st.lengthSec, early: Date.now() < S.restUntil });
     S.step = { idx: sess.idx, kind: st.kind, bpm: stepBpm(sess, sess.idx), lengthSec: st.lengthSec, label: stepLabel(sess, sess.idx) };
 
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -610,11 +649,20 @@
   }
 
   function tick() {
+    try {
+      tickFrame();
+    } catch (err) {
+      fail(err, 'frame');
+    }
+  }
+
+  function tickFrame() {
     const now = performance.now();
     // If the phone held the page up for over a second (app switch, notification, low memory), the set's
     // timing is gone: end it cleanly instead of carrying on frozen or marking everything missed.
     const gap = S.lastTick ? now - S.lastTick : 0;
     S.lastTick = now;
+    if (gap > 200) log('frame-gap', { ms: Math.round(gap), phase: S.phase });
     if (gap > 1000 && S.phase === 'running') return finish('stalled');
     if (S.phase === 'break') {
       const left = S.breakUntil - now;
@@ -693,6 +741,14 @@
 
   /** Queue the clicks due within the look-ahead window. Runs every 25 ms while a set plays. */
   function scheduleClicks() {
+    try {
+      queueClicks();
+    } catch (err) {
+      fail(err, 'clicks');
+    }
+  }
+
+  function queueClicks() {
     const q = S.clicks;
     if (!q || !S.audio || !S.audio.out) return;
     const now = performance.now();
@@ -720,6 +776,7 @@
       S.audio = { ctx: new AC({ latencyHint: 'interactive' }), out: null };
       // If iOS interrupts the audio mid-set (a call, another app, Siri), end the set cleanly.
       S.audio.ctx.addEventListener('statechange', () => {
+        log('audio-state', { state: S.audio.ctx.state, phase: S.phase });
         if (S.audio.ctx.state !== 'running' && S.phase === 'running' && S.grid) finish('audio');
       });
     }
@@ -769,6 +826,10 @@
     // The audio offset setting shifts when taps are expected (headphone/speaker delay the browser can't see).
     const off = settings.metroOffset;
     S.grid = { t0: firstNote + off, period: periodMs, count, targetBpm: bpm, sub };
+    log('metronome', {
+      bpm, sub, count, periodMs: +periodMs.toFixed(2), countInMs: Math.round(firstNote - perfNow),
+      audio: ctx.state, rate: ctx.sampleRate, baseLatency: ctx.baseLatency, outputLatency: ctx.outputLatency, offset: off,
+    });
     S.beats = [];
     for (let b = 0; b < countIn; b++) S.beats.push(firstBeat + b * beatMs + off);
     S.monitor = A.createLiveMonitor({ grid: S.grid });
@@ -813,6 +874,7 @@
   }
 
   const INTERRUPTED = {
+    error: 'Something went wrong mid-set.',
     stalled: 'The phone paused the app mid-set.',
     hidden: 'The app went into the background mid-set.',
     audio: 'The phone interrupted the audio mid-set.',
@@ -845,6 +907,7 @@
 
   function finish(reason) {
     if (!isActive()) return;
+    log('finish', { reason, phase: S.phase, step: S.step && S.step.kind, taps: S.taps.length });
     if (INTERRUPTED[reason]) {
       const msg = `${INTERRUPTED[reason]} This ${S.calib ? 'calibration' : 'set'} doesn’t count. Press Start to redo it.`;
       if (S.calib) return cancelCalibration(msg);
@@ -1229,6 +1292,7 @@
   }
 
   document.addEventListener('visibilitychange', () => {
+    log('visibility', { hidden: document.hidden, phase: S.phase });
     if (document.hidden && isActive()) finish('hidden');
   });
 
@@ -1376,6 +1440,44 @@
     Store.clearSets();
     renderHistory();
     updateDayBanner();
+  });
+
+  // ---------------------------------------------------------- diagnostics
+
+  function diagnostics() {
+    const sess = settings.guided;
+    return JSON.stringify(
+      {
+        app: APP_VERSION,
+        time: new Date().toISOString(),
+        browser: navigator.userAgent,
+        screen: `${screen.width}x${screen.height} @${window.devicePixelRatio}`,
+        settings: { style: settings.style, keys: settings.keys.map((k) => k.code), offset: settings.metroOffset, ticks: settings.metroTicks, autostop: settings.autostop },
+        session: sess && { day: sess.day, idx: sess.idx, done: sess.done, steps: (sess.steps || []).map((x) => `${x.kind}:${x.status}`), workBpm: sess.workBpm, zone: sess.zone },
+        sets: Store.sets.length,
+        log: LOG,
+      },
+      null,
+      1,
+    );
+  }
+
+  $('#copy-diag').addEventListener('click', () => {
+    const text = diagnostics();
+    const box = $('#diag-text');
+    const msg = $('#diag-msg');
+    const showBox = () => {
+      box.hidden = false;
+      box.value = text;
+      box.focus();
+      box.select();
+      msg.textContent = 'Couldn’t copy automatically. The text is selected below: copy it and paste it into the chat.';
+    };
+    try {
+      navigator.clipboard.writeText(text).then(() => (msg.textContent = 'Copied. Paste it into the chat.'), showBox);
+    } catch (e) {
+      showBox();
+    }
   });
 
   // ----------------------------------------------------------------- tabs

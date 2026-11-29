@@ -326,3 +326,10 @@ body.running .plan { margin-top: 8px; }
 }
 
 .guided-links { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0 0; }
+
+.diag { grid-column: 1 / -1; }
+.diag .actions { margin-top: 0; }
+.diag textarea {
+  width: 100%; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 8px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--text-primary);
+}
