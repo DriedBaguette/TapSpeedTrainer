@@ -46,7 +46,7 @@ Speeds are BPM in 1/4 notes (rhythm-game convention): `BPM = taps per second × 
 | Doubled taps | Same key twice while alternating | report |
 | Pressing harder | Key hold time growing through the set = tightening up | report |
 | Losing the beat | Taps drifting off the click (metronome) | live + report |
-| Form collapse | Optional **auto-stop** ends a work set as soon as speed or rhythm falls apart | live |
+| Form collapse | A live warning as soon as speed or rhythm falls apart, so you can ease off | live |
 
 It also enforces some training hygiene:
 

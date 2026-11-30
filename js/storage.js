@@ -16,7 +16,6 @@
     ],
     metroOffset: 0,
     metroTicks: false,
-    autostop: true,
     calibration: null, // latest { time, relaxedBpm, maxBpm, relaxedCv, zoneLow, zoneHigh, recommendBpm }
     guided: null, // today's session (see app.js)
   };
@@ -30,7 +29,7 @@
       if (raw) {
         const data = JSON.parse(raw);
         const stored = { ...(data.settings || {}) };
-        for (const k of ['mode', 'freeLength', 'metroBpm', 'metroSubdiv', 'metroLength', 'guidedCarry']) delete stored[k];
+        for (const k of ['mode', 'freeLength', 'metroBpm', 'metroSubdiv', 'metroLength', 'guidedCarry', 'autostop']) delete stored[k];
         memory = {
           settings: { ...DEFAULT_SETTINGS, ...stored },
           sets: Array.isArray(data.sets) ? data.sets : [],

@@ -22,7 +22,7 @@
   const CALIB = { relaxedMs: 15000, breakMs: 15000, maxMs: 10000 };
   // Bump on every release, together with the ?v= on the CSS/JS links in index.html (a test checks they match),
   // so phones fetch the new files instead of a cached copy.
-  const APP_VERSION = '8';
+  const APP_VERSION = '9';
   const SESSION_VERSION = 2;
   const SKIP_CALIBRATION_DAYS = 7; // a calibration this recent can be reused instead of redone
 
@@ -381,7 +381,6 @@
     $$('input[name="style"]').forEach((r) => (r.checked = r.value === settings.style));
     $('#metro-offset').value = settings.metroOffset;
     $('#metro-ticks').checked = settings.metroTicks;
-    $('#autostop').checked = settings.autostop;
     $$('.keybind').forEach((b) => {
       const slot = +b.dataset.slot;
       b.textContent = S.listeningSlot === slot ? 'press a key…' : settings.keys[slot].label;
@@ -410,7 +409,6 @@
   $$('input[name="style"]').forEach((r) => r.addEventListener('change', () => save({ style: r.value })));
   $('#metro-offset').addEventListener('change', (e) => save({ metroOffset: Math.round(+e.target.value) || 0 }));
   $('#metro-ticks').addEventListener('change', (e) => save({ metroTicks: e.target.checked }));
-  $('#autostop').addEventListener('change', (e) => save({ autostop: e.target.checked }));
 
   $$('.keybind').forEach((b) =>
     b.addEventListener('click', () => {
@@ -536,8 +534,6 @@
     S.lastSnap = snap;
     updateLive(snap);
 
-    // Auto-stop protects work sets; an easy warm-up or cool-down (or a calibration) just keeps going.
-    if (snap.breakdown && settings.autostop && S.step && S.step.kind === 'work') finish('breakdown');
   }
 
   function release(id, t) {
@@ -907,7 +903,6 @@
     time: 'Set complete.',
     idle: 'Set ended: you stopped tapping.',
     manual: 'Set stopped.',
-    breakdown: 'Set stopped automatically because your form broke down.',
     calibrated: 'Calibration complete.',
   };
 
@@ -967,15 +962,6 @@
     }
     res.game = S.judge.summary(grid.count);
 
-    if (reason === 'breakdown') {
-      res.issues = res.issues.filter((i) => i.level !== 'good');
-      res.issues.unshift({
-        level: 'stop',
-        title: 'Stopped: form broke down',
-        detail: `${S.lastSnap && S.lastSnap.alert ? S.lastSnap.alert.text + ' ' : ''}Rest, then go again a little slower.`,
-      });
-      res.level = 'stop';
-    }
     metronomeRecords(res);
     if (S.earlyStart) {
       res.issues.push({
@@ -1482,7 +1468,7 @@
         time: new Date().toISOString(),
         browser: navigator.userAgent,
         screen: `${screen.width}x${screen.height} @${window.devicePixelRatio}`,
-        settings: { style: settings.style, keys: settings.keys.map((k) => k.code), offset: settings.metroOffset, ticks: settings.metroTicks, autostop: settings.autostop },
+        settings: { style: settings.style, keys: settings.keys.map((k) => k.code), offset: settings.metroOffset, ticks: settings.metroTicks },
         session: sess && { day: sess.day, idx: sess.idx, done: sess.done, steps: (sess.steps || []).map((x) => `${x.kind}:${x.status}`), workBpm: sess.workBpm, zone: sess.zone },
         sets: Store.sets.length,
         log: LOG,
